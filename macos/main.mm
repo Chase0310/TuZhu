@@ -334,6 +334,8 @@ static NSRect rect(NSPoint a, NSPoint b) {
 
 @interface App : NSObject <NSApplicationDelegate,NSWindowDelegate> {
     NSStatusItem *status;
+    NSWindow *launcher;
+    NSButton *startCapture;
     CaptureWindow *window;
     BOOL pending;
     EventHotKeyRef shortcut;
@@ -350,6 +352,7 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     // Provide standard field-editor shortcuts in the note dialog.
     NSMenu *main = [NSMenu new];
+    [main addItemWithTitle:@"TuZhu" action:nil keyEquivalent:@""];
     NSMenu *edit = [[NSMenu alloc] initWithTitle:tr({L"编辑",L"Edit"})];
     [main addItemWithTitle:edit.title action:nil keyEquivalent:@""].submenu = edit;
     [edit addItemWithTitle:tr({L"剪切",L"Cut"}) action:@selector(cut:) keyEquivalent:@"x"];
@@ -362,7 +365,22 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
     EventTypeSpec type = {kEventClassKeyboard,kEventHotKeyPressed};
     if (InstallApplicationEventHandler(hotkey,1,&type,(__bridge void *)self,nullptr) == noErr)
         RegisterEventHotKey(kVK_ANSI_X,cmdKey|optionKey,{'TuZh',1},GetApplicationEventTarget(),0,&shortcut);
+    launcher = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,340,130)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    launcher.releasedWhenClosed = NO;
+    launcher.title = @"TuZhu";
+    startCapture = [NSButton buttonWithTitle:@"" target:self action:@selector(capture:)];
+    startCapture.controlSize = NSControlSizeLarge;
+    startCapture.keyEquivalent = @"\r";
+    startCapture.frame = NSMakeRect(44,44,252,42);
+    [launcher.contentView addSubview:startCapture];
+    [launcher center];
     [self rebuild];
+    [launcher makeKeyAndOrderFront:nil];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    if (!pending && !app.modalWindow) [(window ?: launcher) makeKeyAndOrderFront:nil];
+    return NO;
 }
 - (void)rebuild {
     NSMenu *menu = [NSMenu new];
@@ -387,6 +405,8 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
     }
     [menu addItemWithTitle:tr(strings::Exit) action:@selector(terminate:) keyEquivalent:@"q"];
     status.menu = menu;
+    NSApp.mainMenu.itemArray.firstObject.submenu = [menu copy];
+    startCapture.title = title;
 }
 - (void)change:(NSMenuItem *)item {
     [NSUserDefaults.standardUserDefaults setInteger:item.tag forKey:item.representedObject];
@@ -404,6 +424,7 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
         alert.informativeText = tr({L"请在系统设置的隐私与安全性中允许图注录制屏幕，然后重新启动图注。",
             L"Allow TuZhu to record the screen in System Settings → Privacy & Security, then restart TuZhu."});
         [alert runModal];
+        [launcher makeKeyAndOrderFront:nil];
         return;
     }
     window = [[CaptureWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless
@@ -420,6 +441,7 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
 - (void)capture:(id)sender {
     if (pending || NSApp.modalWindow) return;
     if (window) { [NSApp activate]; [window makeKeyAndOrderFront:nil]; return; }
+    [launcher orderOut:nil];
     pending = YES;
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *candidate in NSScreen.screens)
