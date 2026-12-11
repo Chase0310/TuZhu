@@ -12,7 +12,7 @@
 [![Windows build](https://github.com/bigsmartben/TuZhu/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/bigsmartben/TuZhu/actions/workflows/windows.yml)
 [![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-45566d)](LICENSE)
 
-**把截图变成给 AI 的 UI 修改清单。** 验收 Codex 做出的页面时，想说「这几个照着那个改，再把它挪到这里」？直接在屏幕上框出来。图注会用同一个编号把要改的对象、参照和目标位置配成组。
+**框好，发给 AI：「如图修改。」** 这几个按钮照哪个改，那个按钮移到哪，直接在图上框出来。同一项修改共用一个编号，不用再解释「这个」指哪个。
 
 [**下载 Windows x64 版**](https://github.com/bigsmartben/TuZhu/releases/download/v1.1.0/ImgLabel.exe) · 免安装 · 离线使用
 
