@@ -16,11 +16,16 @@ void checkRect(const Rect& actual, const Rect& expected) {
 }
 
 void resolvesUiAndAnnotationLanguagesIndependently() {
+#ifdef _WIN32
     const auto chinese = windowsLanguage(MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED));
     const auto english = windowsLanguage(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US));
     const auto french = windowsLanguage(MAKELANGID(LANG_FRENCH, SUBLANG_FRENCH));
     assert(chinese == Language::SimplifiedChinese);
     assert(english == Language::English && french == Language::English);
+#else
+    constexpr auto chinese = Language::SimplifiedChinese;
+    constexpr auto english = Language::English;
+#endif
     assert(resolveLanguage(languagePreference(0), chinese) == chinese);
     assert(resolveLanguage(languagePreference(1), english) == chinese);
     assert(resolveLanguage(languagePreference(2), chinese) == english);

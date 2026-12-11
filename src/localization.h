@@ -1,20 +1,25 @@
 #pragma once
 
+#include <cstdint>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace imglable {
 
 enum class Language { SimplifiedChinese, English };
-enum class LanguagePreference : DWORD { Follow = 0, SimplifiedChinese = 1, English = 2 };
+enum class LanguagePreference : std::uint32_t { Follow = 0, SimplifiedChinese = 1, English = 2 };
 
-inline constexpr LanguagePreference languagePreference(DWORD value) {
-    return value <= static_cast<DWORD>(LanguagePreference::English)
+inline constexpr LanguagePreference languagePreference(std::uint32_t value) {
+    return value <= static_cast<std::uint32_t>(LanguagePreference::English)
         ? static_cast<LanguagePreference>(value) : LanguagePreference::Follow;
 }
 
+#ifdef _WIN32
 inline constexpr Language windowsLanguage(LANGID uiLanguage) {
     return PRIMARYLANGID(uiLanguage) == LANG_CHINESE ? Language::SimplifiedChinese : Language::English;
 }
+#endif
 
 inline constexpr Language resolveLanguage(LanguagePreference preference, Language fallback) {
     switch (preference) {
