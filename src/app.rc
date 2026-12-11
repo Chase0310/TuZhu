@@ -1,0 +1,41 @@
+#pragma code_page(65001)
+#include <windows.h>
+
+101 ICON "app.ico"
+1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "FileDescription", "图注\0"
+            VALUE "FileVersion", "1.1.0.0\0"
+            VALUE "InternalName", "ImgLabel\0"
+            VALUE "OriginalFilename", "ImgLabel.exe\0"
+            VALUE "ProductName", "图注\0"
+            VALUE "ProductVersion", "1.1.0.0\0"
+        END
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "TuZhu\0"
+            VALUE "FileVersion", "1.1.0.0\0"
+            VALUE "InternalName", "ImgLabel\0"
+            VALUE "OriginalFilename", "ImgLabel.exe\0"
+            VALUE "ProductName", "TuZhu\0"
+            VALUE "ProductVersion", "1.1.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200, 0x0409, 1200
+    END
+END

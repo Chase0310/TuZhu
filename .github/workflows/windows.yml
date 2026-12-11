@@ -1,0 +1,83 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build and test Release x64
+        shell: powershell
+        run: .\scripts\build.ps1 -Test
+
+      - name: Package and verify downloads
+        shell: powershell
+        run: |
+          .\scripts\package-source.ps1
+          .\scripts\package-release.ps1
+          $dist = Join-Path $PWD 'dist'
+          $release = Get-ChildItem -LiteralPath $dist -Filter 'TuZhu-*-win-x64.zip' -File
+          if (@($release).Count -ne 1) { throw 'Expected one Windows release ZIP.' }
+          $downloads = @('ImgLabel.exe', 'ImgLabel-source.zip', $release.Name)
+          foreach ($line in Get-Content -LiteralPath dist/SHA256SUMS.txt) {
+            $expected, $file = $line -split '  ', 2
+            if ($file -cnotin $downloads) { throw "Unexpected checksum entry for $file" }
+            $actual = (Get-FileHash -LiteralPath (Join-Path $dist $file) -Algorithm SHA256).Hash
+            if ($actual -ine $expected) { throw "SHA-256 mismatch for $file" }
+            $downloads = @($downloads | Where-Object { $_ -cne $file })
+          }
+          if ($downloads.Count) { throw "Missing checksums for $downloads" }
+
+          $source = Join-Path $env:RUNNER_TEMP 'TuZhu source [x64]'
+          $releaseFiles = Join-Path $env:RUNNER_TEMP 'TuZhu release'
+          Expand-Archive -LiteralPath (Join-Path $dist 'ImgLabel-source.zip') -DestinationPath $source
+          Expand-Archive -LiteralPath $release.FullName -DestinationPath $releaseFiles
+          foreach ($directory in @($source, $releaseFiles)) {
+            if (!(Test-Path -LiteralPath (Join-Path $directory 'PRIVACY.md') -PathType Leaf)) {
+              throw "PRIVACY.md is missing from $directory"
+            }
+            if (Test-Path -LiteralPath (Join-Path $directory 'assets/social-preview.png')) {
+              throw "GitHub social preview found in $directory"
+            }
+          }
+          $manifest = Join-Path $releaseFiles 'SHA256SUMS.txt'
+          $packageFiles = @(Get-ChildItem -LiteralPath $releaseFiles -Recurse -File |
+            Where-Object { $_.FullName -cne $manifest } |
+            ForEach-Object { $_.FullName.Substring($releaseFiles.Length + 1).Replace('\', '/') })
+          foreach ($line in Get-Content -LiteralPath $manifest) {
+            $expected, $file = $line -split '  ', 2
+            if ($file -cnotin $packageFiles) { throw "Unexpected Windows ZIP checksum entry for $file" }
+            $actual = (Get-FileHash -LiteralPath (Join-Path $releaseFiles $file) -Algorithm SHA256).Hash
+            if ($actual -ine $expected) { throw "SHA-256 mismatch inside the Windows ZIP for $file" }
+            $packageFiles = @($packageFiles | Where-Object { $_ -cne $file })
+          }
+          if ($packageFiles.Count) { throw "Missing Windows ZIP checksums for $packageFiles" }
+
+      - name: Build and test from the source ZIP
+        shell: powershell
+        run: '& (Join-Path $env:RUNNER_TEMP "TuZhu source [x64]/scripts/build.ps1") -Test'
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TuZhu-win-x64
+          path: |
+            dist/ImgLabel.exe
+            dist/ImgLabel-source.zip
+            dist/TuZhu-*-win-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
