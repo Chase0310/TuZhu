@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 [![Windows build](https://github.com/bigsmartben/TuZhu/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/bigsmartben/TuZhu/actions/workflows/windows.yml)
 [![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-45566d)](LICENSE)
 
-Turn a screenshot into a numbered checklist for your AI coding assistant. Draw boxes around the button you want to move and the spot it should go. TuZhu pairs them so you can skip the paragraph about which button, which row and how far to the right.
+**Mark it up. Tell your AI: “Make these changes.”** Box the buttons that should match and the one to copy. For a move, box the button and its destination. The boxes for each change share a number, so you never have to explain which one you mean.
 
 [**Download for Windows x64**](https://github.com/bigsmartben/TuZhu/releases/download/v1.1.0/ImgLabel.exe) · No installer · Works offline
 
