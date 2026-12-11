@@ -36,6 +36,13 @@ static NSRect rect(NSPoint a, NSPoint b) {
 }
 @end
 
+// Drag only the toolbar background. Canvas drags always draw annotations.
+@interface EditorSurface : NSVisualEffectView
+@end
+@implementation EditorSurface
+- (void)mouseDown:(NSEvent *)event { [self.window performWindowDragWithEvent:event]; }
+@end
+
 @interface Canvas : NSView {
     std::unique_ptr<Model> model;
     NSImage *image;
@@ -44,7 +51,7 @@ static NSRect rect(NSPoint a, NSPoint b) {
     std::vector<NSRect> labels;
     NSInteger moving;
     NSTextField *hint;
-    NSPopUpButton *tools;
+    NSSegmentedControl *tools;
     NSButton *finish, *undo;
 }
 - (instancetype)initWithImage:(NSImage *)source;
@@ -67,18 +74,19 @@ static NSRect rect(NSPoint a, NSPoint b) {
     hint.stringValue = text(model->hint());
     finish.enabled = model->canFinish();
     undo.enabled = model->canUndo();
-    [tools selectItemAtIndex:int(model->tool()) +
-        (model->tool() == Tool::Add && model->addMode() == AddMode::Reference)];
+    tools.selectedSegment = int(model->tool()) +
+        (model->tool() == Tool::Add && model->addMode() == AddMode::Reference);
     self.needsDisplay = YES;
 }
 
-- (void)choose:(NSPopUpButton *)sender {
-    NSInteger index = sender.indexOfSelectedItem;
+- (void)choose:(NSSegmentedControl *)sender {
+    NSInteger index = sender.selectedSegment;
     bool ok = index < 4 ? model->selectTool(Tool(index))
                         : model->selectAddMode(index == 4 ? AddMode::Blank : AddMode::Reference);
     if (!ok) NSBeep();
     [self refresh];
 }
+- (void)cancelEditor:(id)sender { [self.window close]; }
 - (void)undoBox:(id)sender {
     model->undo();
     [self refresh];
@@ -159,45 +167,67 @@ static NSRect rect(NSPoint a, NSPoint b) {
     NSRect area = window.screen.visibleFrame;
     [window orderOut:nil];
     window.level = NSNormalWindowLevel;
-    window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
+    window.styleMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable;
     window.title = tr(strings::ScreenshotAnnotation);
-    window.contentMinSize = NSMakeSize(530,200);
-    [window setContentSize:NSMakeSize(MIN(MAX(640,r.size.width),area.size.width-40),
-                                      MIN(MAX(300,r.size.height+80),area.size.height-80))];
-    [window setFrameOrigin:NSMakePoint(NSMidX(area)-window.frame.size.width/2,
-                                       NSMidY(area)-window.frame.size.height/2)];
-    NSView *root = [NSView new];
+    window.opaque = NO;
+    window.backgroundColor = NSColor.clearColor;
+    window.hasShadow = YES;
+    EditorSurface *root = [EditorSurface new];
+    root.material = NSVisualEffectMaterialHeaderView;
+    root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    root.wantsLayer = YES;
+    root.layer.cornerRadius = 14;
+    root.layer.masksToBounds = YES;
     NSView * __attribute__((objc_precise_lifetime)) canvas = self;
     window.contentView = root;
     self.frame = NSMakeRect(0,0,r.size.width,r.size.height);
     NSScrollView *scroll = [NSScrollView new];
     scroll.hasHorizontalScroller = scroll.hasVerticalScroller = YES;
+    scroll.backgroundColor = NSColor.underPageBackgroundColor;
     scroll.documentView = canvas;
-    tools = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    for (int i = 0; i < 4; ++i) [tools addItemWithTitle:text(toolLabel(Tool(i),ui()))];
-    [tools addItemWithTitle:tr(strings::BlankAdd)];
-    [tools addItemWithTitle:tr(strings::ReferenceAdd)];
-    tools.target = self;
-    tools.action = @selector(choose:);
+    NSArray *titles = @[tr(strings::DesignMismatch), tr(strings::ReferenceTool),
+                        tr(strings::Delete), tr(strings::Move),
+                        tr(strings::BlankAdd), tr(strings::ReferenceAdd)];
+    tools = [NSSegmentedControl segmentedControlWithLabels:titles
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(choose:)];
+    tools.segmentStyle = NSSegmentStyleRounded;
+    tools.segmentDistribution = NSSegmentDistributionFillProportionally;
+    CGFloat minimumWidth = MAX(540, ceil(tools.intrinsicContentSize.width) + 24);
+    window.contentMinSize = NSMakeSize(minimumWidth,200);
+    [window setContentSize:NSMakeSize(MAX(minimumWidth,MIN(MAX(640,r.size.width),area.size.width-40)),
+                                      MIN(MAX(300,r.size.height+88),area.size.height-80))];
+    [window setFrameOrigin:NSMakePoint(NSMidX(area)-window.frame.size.width/2,
+                                       NSMidY(area)-window.frame.size.height/2)];
     undo = [NSButton buttonWithTitle:tr(strings::Undo) target:self action:@selector(undoBox:)];
     undo.keyEquivalent = @"z";
     finish = [NSButton buttonWithTitle:tr({L"复制并完成",L"Copy & Finish"}) target:self action:@selector(copyImage:)];
     finish.keyEquivalent = @"\r";
-    NSButton *cancel = [NSButton buttonWithTitle:tr({L"取消",L"Cancel"}) target:window action:@selector(performClose:)];
-    NSStackView *bar = [NSStackView stackViewWithViews:@[tools,undo,cancel,finish]];
+    NSButton *cancel = [NSButton buttonWithTitle:tr({L"取消",L"Cancel"}) target:self action:@selector(cancelEditor:)];
+    NSStackView *bar = [NSStackView stackViewWithViews:@[undo,cancel,finish]];
+    [bar setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     hint = [NSTextField labelWithString:@""];
-    hint.lineBreakMode = NSLineBreakByTruncatingTail;
-    for (NSView *v in @[bar,hint,scroll]) {
+    [hint setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1
+                     forOrientation:NSLayoutConstraintOrientationHorizontal];
+    hint.font = [NSFont systemFontOfSize:12];
+    hint.textColor = NSColor.secondaryLabelColor;
+    hint.maximumNumberOfLines = 2;
+    hint.lineBreakMode = NSLineBreakByWordWrapping;
+    [hint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                  forOrientation:NSLayoutConstraintOrientationHorizontal];
+    for (NSView *v in @[tools,bar,hint,scroll]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [root addSubview:v];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [bar.topAnchor constraintEqualToAnchor:root.topAnchor constant:8],
-        [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:12],
-        [hint.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:4],
-        [hint.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor],
-        [hint.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12],
-        [scroll.topAnchor constraintEqualToAnchor:hint.bottomAnchor constant:8],
+        [tools.topAnchor constraintEqualToAnchor:root.topAnchor constant:12],
+        [tools.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:12],
+        [tools.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12],
+        [bar.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:10],
+        [bar.trailingAnchor constraintEqualToAnchor:tools.trailingAnchor],
+        [hint.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
+        [hint.leadingAnchor constraintEqualToAnchor:tools.leadingAnchor constant:4],
+        [hint.trailingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:-12],
+        [scroll.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:12],
         [scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [scroll.bottomAnchor constraintEqualToAnchor:root.bottomAnchor]
@@ -205,6 +235,7 @@ static NSRect rect(NSPoint a, NSPoint b) {
     [self refresh];
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:self];
+    [window invalidateShadow];
 }
 
 - (void)paint {
@@ -379,6 +410,7 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
                                                backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
     window.delegate = self;
+    window.hasShadow = NO;
     window.level = NSScreenSaverWindowLevel;
     window.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace;
     window.contentView = [[Canvas alloc] initWithImage:image];

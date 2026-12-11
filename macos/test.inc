@@ -4,15 +4,35 @@
 - (void)checkRendering {
     [self crop:NSMakeRect(20,20,600,300)];
     assert(self.window && model && model->canFinish());
-    assert(model->selectTool(Tool::Move));
+    assert(self.window.hasShadow && !self.window.opaque);
+    assert(!(self.window.styleMask & NSWindowStyleMaskTitled));
+    assert(tools.segmentCount == 6 && tools.selectedSegment == 0);
+    [self.window setContentSize:NSMakeSize(self.window.contentMinSize.width,388)];
+    [self.window.contentView layoutSubtreeIfNeeded];
+    assert(tools.frame.size.width >= tools.intrinsicContentSize.width - 1);
+    for (NSInteger index : {1, 2, 4, 5, 0, 3}) {
+        tools.selectedSegment = index;
+        [tools sendAction:tools.action to:tools.target];
+        assert(tools.selectedSegment == index);
+        if (index >= 4) assert(model->addMode() == (index == 4 ? AddMode::Blank : AddMode::Reference));
+    }
+    assert(model->tool() == Tool::Move);
     assert(model->addBox({40,70,185,120}).accepted);
     assert(!model->canFinish());
+    [self refresh];
+    assert(!finish.enabled && tools.selectedSegment == 3);
     assert(model->addBox({345,70,490,120}).accepted);
     assert(model->canFinish());
     assert(model->selectTool(Tool::Delete));
     assert(model->addBox({40,205,190,250}).accepted);
     assert(model->editNote(2,L"旧入口 · Legacy"));
     [self refresh];
+    NSView *root = self.window.contentView;
+    [root layoutSubtreeIfNeeded];
+    NSBitmapImageRep *preview = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
+    [root cacheDisplayInRect:root.bounds toBitmapImageRep:preview];
+    [[preview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+        writeToFile:[NSString stringWithFormat:@"build/editor-%d.png",int(ui())] atomically:YES];
     NSBitmapImageRep *result = [self render];
     assert(result.pixelsWide == 1200 && result.pixelsHigh == 600);
     assert([result colorAtX:10 y:10].blueComponent > 0.9);
