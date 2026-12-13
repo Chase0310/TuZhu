@@ -39,6 +39,10 @@
     assert([result colorAtX:10 y:590].blueComponent < 0.9);
     assert([result colorAtX:82 y:180].redComponent < 0.4);
     assert(labels.size() == 3);
+    assert([accent(*model,0) isEqual:accent(*model,1)]);
+    assert(![accent(*model,0) isEqual:accent(*model,2)]);
+    assert(NSHeight(labels[2]) > NSHeight(labels[0]));
+    for (const auto &label : labels) assert(NSContainsRect(self.bounds,label));
     NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
     assert([self writeToBoard:board]);
     NSData *png = [board dataForType:NSPasteboardTypePNG];

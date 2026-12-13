@@ -26,6 +26,34 @@ static NSRect rect(NSPoint a, NSPoint b) {
     return NSMakeRect(MIN(a.x,b.x), MIN(a.y,b.y), fabs(a.x-b.x), fabs(a.y-b.y));
 }
 
+static NSColor *rgb(unsigned hex) {
+    return [NSColor colorWithSRGBRed:(hex >> 16)/255.0 green:((hex >> 8)&255)/255.0
+                                blue:(hex&255)/255.0 alpha:1];
+}
+
+static NSColor *accent(const Model &model, size_t index) {
+    const auto &items = model.annotations();
+    const auto &item = items[index];
+    switch (item.role) {
+        case Role::Reference:
+            if (index+1 < items.size() && items[index+1].role == Role::AddTarget &&
+                items[index+1].number == item.number) return rgb(0xA24A17);
+            if (index+1 == items.size() && model.tool() == Tool::Add) return rgb(0xA24A17);
+            return rgb(0x087569);
+        case Role::Modify: return rgb(0x087569);
+        case Role::Delete: return rgb(0xB33050);
+        case Role::MoveSource:
+        case Role::MoveTarget: return rgb(0x2263AC);
+        case Role::AddTarget: return rgb(0xA24A17);
+        case Role::Design: return rgb(0x5A4FCA);
+    }
+}
+
+static void rounded(NSRect r, CGFloat radius, NSColor *color) {
+    [color setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+}
+
 @interface CaptureWindow : NSWindow
 @end
 @implementation CaptureWindow
@@ -41,6 +69,60 @@ static NSRect rect(NSPoint a, NSPoint b) {
 @end
 @implementation EditorSurface
 - (void)mouseDown:(NSEvent *)event { [self.window performWindowDragWithEvent:event]; }
+@end
+
+// Keep the native segmented control's keyboard and accessibility behavior.
+@interface ToolStrip : NSSegmentedControl
+@end
+@implementation ToolStrip
+- (NSSize)intrinsicContentSize {
+    NSSize size = [super intrinsicContentSize];
+    return NSMakeSize(size.width+12,36);
+}
+- (void)drawRect:(NSRect)dirty {
+    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+    CGFloat total = 0, left = 0;
+    for (NSInteger i = 0; i < self.segmentCount; ++i) total += [self widthForSegment:i];
+    CGFloat factor = NSWidth(self.bounds) / MAX(1,total);
+    for (NSInteger i = 0; i < self.segmentCount; ++i) {
+        CGFloat width = [self widthForSegment:i]*factor;
+        NSRect r = NSMakeRect(left,0,width,NSHeight(self.bounds));
+        left += width;
+        BOOL selected = i == self.selectedSegment;
+        NSColor *ink = selected ? rgb(dark ? 0xDED8FF : 0x4E3CBD) : NSColor.labelColor;
+        if (selected) rounded(NSInsetRect(r,1,1),8,rgb(dark ? 0x433C67 : 0xEEEAFE));
+        NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+                                NSForegroundColorAttributeName:ink};
+        NSString *label = [self labelForSegment:i];
+        NSSize size = [label sizeWithAttributes:attrs];
+        NSImage *icon = [self imageForSegment:i];
+        CGFloat x = floor(NSMidX(r)-(size.width+21)/2);
+
+        NSImage *mask = [NSImage imageWithSize:NSMakeSize(16,16) flipped:NO drawingHandler:^BOOL(NSRect frame) {
+            [icon drawInRect:frame];
+            [ink setFill];
+            NSRectFillUsingOperation(frame,NSCompositingOperationSourceIn);
+            return YES;
+        }];
+        [mask drawInRect:NSMakeRect(x,NSMidY(r)-8,16,16)];
+        [label drawAtPoint:NSMakePoint(x+21,floor(NSMidY(r)-size.height/2)) withAttributes:attrs];
+    }
+}
+@end
+
+// Keep small selections centered without scaling the underlying pixels.
+@interface CanvasClip : NSClipView
+@end
+@implementation CanvasClip
+- (NSRect)constrainBoundsRect:(NSRect)proposed {
+    NSRect result = [super constrainBoundsRect:proposed];
+    if (!self.documentView) return result;
+    NSSize size = self.documentView.frame.size;
+    if (size.width < result.size.width) result.origin.x = floor((size.width-result.size.width)/2);
+    if (size.height < result.size.height) result.origin.y = floor((size.height-result.size.height)/2);
+    return result;
+}
 @end
 
 @interface Canvas : NSView {
@@ -71,9 +153,11 @@ static NSRect rect(NSPoint a, NSPoint b) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
 - (void)refresh {
-    hint.stringValue = text(model->hint());
+    hint.stringValue = [@"ⓘ  " stringByAppendingString:text(model->hint())];
+    hint.textColor = model->canFinish() ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
     finish.enabled = model->canFinish();
     undo.enabled = model->canUndo();
+    tools.needsDisplay = YES;
     tools.selectedSegment = int(model->tool()) +
         (model->tool() == Tool::Add && model->addMode() == AddMode::Reference);
     self.needsDisplay = YES;
@@ -99,8 +183,11 @@ static NSRect rect(NSPoint a, NSPoint b) {
 }
 - (void)edit:(size_t)i {
     NSAlert *alert = [NSAlert new];
-    alert.messageText = tr({L"编辑说明", L"Edit note"});
+    const auto &item = model->annotations()[i];
+    alert.messageText = [NSString stringWithFormat:@"%d  %@   ·   %@",item.number,
+        text(roleLabel(item.role,model->uiLanguage())),tr({L"编辑说明", L"Edit note"})];
     NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0,0,360,26)];
+    field.placeholderString = tr({L"例如：字号改为 24 px", L"Example: Set the font size to 24 px"});
     field.stringValue = text(model->noteFor(i).c_str());
     alert.accessoryView = field;
     alert.window.initialFirstResponder = field;
@@ -182,25 +269,39 @@ static NSRect rect(NSPoint a, NSPoint b) {
     window.contentView = root;
     self.frame = NSMakeRect(0,0,r.size.width,r.size.height);
     NSScrollView *scroll = [NSScrollView new];
+    scroll.contentView = [CanvasClip new];
+    scroll.autohidesScrollers = YES;
     scroll.hasHorizontalScroller = scroll.hasVerticalScroller = YES;
     scroll.backgroundColor = NSColor.underPageBackgroundColor;
     scroll.documentView = canvas;
     NSArray *titles = @[tr(strings::DesignMismatch), tr(strings::ReferenceTool),
                         tr(strings::Delete), tr(strings::Move),
                         tr(strings::BlankAdd), tr(strings::ReferenceAdd)];
-    tools = [NSSegmentedControl segmentedControlWithLabels:titles
+    tools = [ToolStrip segmentedControlWithLabels:titles
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(choose:)];
+    NSArray *icons = @[@"square.dashed", @"square.on.square", @"trash", @"arrow.up.and.down.and.arrow.left.and.right",
+                       @"plus.square", @"plus.square.on.square"];
+    for (NSInteger i = 0; i < tools.segmentCount; ++i) {
+        [tools setImage:[NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:nil] forSegment:i];
+        [tools setWidth:ceil([titles[i] sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13
+            weight:NSFontWeightMedium]}].width)+40 forSegment:i];
+    }
     tools.segmentStyle = NSSegmentStyleRounded;
     tools.segmentDistribution = NSSegmentDistributionFillProportionally;
-    CGFloat minimumWidth = MAX(540, ceil(tools.intrinsicContentSize.width) + 24);
+    CGFloat minimumWidth = MAX(620, ceil(tools.intrinsicContentSize.width) + 24);
     window.contentMinSize = NSMakeSize(minimumWidth,200);
     [window setContentSize:NSMakeSize(MAX(minimumWidth,MIN(MAX(640,r.size.width),area.size.width-40)),
-                                      MIN(MAX(300,r.size.height+88),area.size.height-80))];
+                                      MIN(MAX(300,r.size.height+102),area.size.height-80))];
     [window setFrameOrigin:NSMakePoint(NSMidX(area)-window.frame.size.width/2,
                                        NSMidY(area)-window.frame.size.height/2)];
     undo = [NSButton buttonWithTitle:tr(strings::Undo) target:self action:@selector(undoBox:)];
     undo.keyEquivalent = @"z";
     finish = [NSButton buttonWithTitle:tr({L"复制并完成",L"Copy & Finish"}) target:self action:@selector(copyImage:)];
+    finish.bezelColor = rgb(0x574BD7);
+    finish.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil];
+    finish.imagePosition = NSImageLeading;
+    undo.image = [NSImage imageWithSystemSymbolName:@"arrow.uturn.backward" accessibilityDescription:nil];
+    undo.imagePosition = NSImageLeading;
     finish.keyEquivalent = @"\r";
     NSButton *cancel = [NSButton buttonWithTitle:tr({L"取消",L"Cancel"}) target:self action:@selector(cancelEditor:)];
     NSStackView *bar = [NSStackView stackViewWithViews:@[undo,cancel,finish]];
@@ -244,37 +345,44 @@ static NSRect rect(NSPoint a, NSPoint b) {
     if (!model) return;
     labels.clear();
     for (const auto &a : model->annotations()) {
-        NSColor *color = [NSColor colorWithSRGBRed:0.82 green:0.12 blue:0.20 alpha:1];
-        if (a.role == Role::Reference || a.role == Role::MoveSource)
-            color = [NSColor colorWithSRGBRed:0.05 green:0.33 blue:0.77 alpha:1];
+        NSColor *color = accent(*model, labels.size());
         [color set];
         NSRect box = NSMakeRect(a.box.left,a.box.top,a.box.width(),a.box.height());
-        NSBezierPath *path = [NSBezierPath bezierPathWithRect:NSInsetRect(box,1,1)];
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,1,1) xRadius:3 yRadius:3];
         path.lineWidth = 2;
         CGFloat dash[] = {5,3};
         if (isDashed(a.role)) [path setLineDash:dash count:2 phase:0];
         [path stroke];
 
-        NSString *title = [NSString stringWithFormat:@"%d  %@",a.number,
-                            text(roleLabel(a.role,model->annotationLanguage()))];
-        if (!a.note.empty()) title = [title stringByAppendingFormat:@" · %@",text(a.note.c_str())];
+        NSString *number = [NSString stringWithFormat:@"%d",a.number];
+        NSString *title = text(roleLabel(a.role,model->annotationLanguage()));
         NSDictionary *attrs = @{NSFontAttributeName:[NSFont boldSystemFontOfSize:13],
                                 NSForegroundColorAttributeName:NSColor.whiteColor};
-        CGFloat width = MAX(1,MIN(420,image.size.width-10));
+        NSDictionary *body = @{NSFontAttributeName:[NSFont systemFontOfSize:12],
+                               NSForegroundColorAttributeName:rgb(0xE5EBF5)};
+        CGFloat badge = MAX(18,ceil([number sizeWithAttributes:attrs].width)+8);
+        CGFloat width = MAX(1,MIN(420,image.size.width-14));
+        NSString *note = text(a.note.c_str());
         NSInteger options = NSStringDrawingUsesLineFragmentOrigin;
-        NSRect measured = [title boundingRectWithSize:NSMakeSize(width,CGFLOAT_MAX)
-                                              options:options attributes:attrs];
-        NSRect label = NSMakeRect(a.box.left,0,ceil(measured.size.width)+10,ceil(measured.size.height)+6);
-        label.origin.y = a.box.top >= label.size.height ? a.box.top-label.size.height : a.box.bottom;
+        NSSize detail = [note boundingRectWithSize:NSMakeSize(width,CGFLOAT_MAX)
+                                           options:options attributes:body].size;
+        CGFloat header = badge + 6 + ceil([title sizeWithAttributes:attrs].width);
+        NSRect label = NSMakeRect(a.box.left,0,MAX(header,ceil(detail.width))+14,
+                                  28+(note.length ? ceil(detail.height)+4 : 0));
+        label.origin.y = a.box.top >= label.size.height+4 ? a.box.top-label.size.height-4 : a.box.bottom+4;
         if (a.labelPosition) label.origin = NSMakePoint(a.labelPosition->x,a.labelPosition->y);
         if (dragging && moving == NSInteger(labels.size()))
             label = NSOffsetRect(label,current.x-start.x,current.y-start.y);
         label.origin.x = MAX(0,MIN(label.origin.x,image.size.width-label.size.width));
         label.origin.y = MAX(0,MIN(label.origin.y,image.size.height-label.size.height));
         labels.push_back(label);
-        [color setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:label xRadius:4 yRadius:4] fill];
-        [title drawWithRect:NSInsetRect(label,5,3) options:options attributes:attrs];
+        rounded(label,5,rgb(0x191F31));
+        CGFloat x = NSMinX(label)+7, y = NSMinY(label)+5;
+        rounded(NSMakeRect(x,y,badge,18),4,color);
+        [number drawAtPoint:NSMakePoint(x+(badge-[number sizeWithAttributes:attrs].width)/2,y+1)
+             withAttributes:attrs];
+        [title drawAtPoint:NSMakePoint(x+badge+6,y) withAttributes:attrs];
+        [note drawWithRect:NSMakeRect(x,y+21,width,ceil(detail.height)) options:options attributes:body];
     }
 }
 
@@ -287,16 +395,19 @@ static NSRect rect(NSPoint a, NSPoint b) {
         shade.windingRule = NSWindingRuleEvenOdd;
         [[NSColor colorWithWhite:0 alpha:0.38] setFill];
         [shade fill];
-        if (!dragging) {
-            [tr({L"拖动选择截图区域 · Esc 取消",L"Drag to capture · Esc to cancel"})
-                drawAtPoint:NSMakePoint(30,50) withAttributes:@{
-                    NSFontAttributeName:[NSFont boldSystemFontOfSize:18],
-                    NSForegroundColorAttributeName:NSColor.whiteColor,
-                    NSBackgroundColorAttributeName:NSColor.blackColor}];
-        }
+        CGFloat scale = self.window.backingScaleFactor;
+        NSString *tip = dragging ? [NSString stringWithFormat:@"%.0f × %.0f px",r.size.width*scale,r.size.height*scale]
+            : tr({L"拖动框选截图区域     ·     Esc 取消",L"Drag to select an area     ·     Esc to cancel"});
+        NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightMedium],
+                                NSForegroundColorAttributeName:NSColor.whiteColor};
+        CGFloat w = ceil([tip sizeWithAttributes:attrs].width)+32;
+        CGFloat x = dragging ? MIN(NSMinX(r),NSWidth(self.bounds)-w-8) : (NSWidth(self.bounds)-w)/2;
+        CGFloat y = dragging ? MAX(8,NSMinY(r)-42) : 52;
+        rounded(NSMakeRect(x,y,w,34),10,rgb(0x191F31));
+        [tip drawAtPoint:NSMakePoint(x+16,y+8) withAttributes:attrs];
     }
     if (dragging && moving < 0) {
-        [NSColor.systemBlueColor setStroke];
+        [rgb(0x574BD7) setStroke];
         [NSBezierPath strokeRect:r];
     }
 }
@@ -365,14 +476,36 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
     EventTypeSpec type = {kEventClassKeyboard,kEventHotKeyPressed};
     if (InstallApplicationEventHandler(hotkey,1,&type,(__bridge void *)self,nullptr) == noErr)
         RegisterEventHotKey(kVK_ANSI_X,cmdKey|optionKey,{'TuZh',1},GetApplicationEventTarget(),0,&shortcut);
-    launcher = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,340,130)
+    launcher = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,360,210)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     launcher.releasedWhenClosed = NO;
     launcher.title = @"TuZhu";
+    launcher.titleVisibility = NSWindowTitleHidden;
+    launcher.titlebarAppearsTransparent = YES;
+    launcher.movableByWindowBackground = YES;
+    NSImageView *logo = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    logo.frame = NSMakeRect(26,132,58,58);
+    [launcher.contentView addSubview:logo];
+    NSTextField *name = [NSTextField labelWithString:@"图注  TuZhu"];
+    name.font = [NSFont systemFontOfSize:21 weight:NSFontWeightBold];
+    name.frame = NSMakeRect(96,161,244,28);
+    [launcher.contentView addSubview:name];
+    NSTextField *intro = [NSTextField labelWithString:tr({L"框选、标注，粘贴给 AI",L"Capture, annotate and paste into AI"})];
+    intro.textColor = NSColor.secondaryLabelColor;
+    intro.frame = NSMakeRect(96,138,256,20);
+    [launcher.contentView addSubview:intro];
+    NSTextField *keys = [NSTextField labelWithString:shortcut ?
+        tr({L"随时按  ⌥ ⌘ X  截图",L"Capture anytime with  ⌥ ⌘ X"}) :
+        tr({L"快捷键已被占用，可从菜单栏截图",L"Shortcut unavailable. Use the menu bar."})];
+    keys.alignment = NSTextAlignmentCenter;
+    keys.font = [NSFont systemFontOfSize:12];
+    keys.textColor = NSColor.secondaryLabelColor;
+    keys.frame = NSMakeRect(10,22,340,20);
+    [launcher.contentView addSubview:keys];
     startCapture = [NSButton buttonWithTitle:@"" target:self action:@selector(capture:)];
     startCapture.controlSize = NSControlSizeLarge;
     startCapture.keyEquivalent = @"\r";
-    startCapture.frame = NSMakeRect(44,44,252,42);
+    startCapture.frame = NSMakeRect(26,58,308,48);
     [launcher.contentView addSubview:startCapture];
     [launcher center];
     [self rebuild];
@@ -406,7 +539,10 @@ static OSStatus hotkey(EventHandlerCallRef, EventRef, void *context) {
     [menu addItemWithTitle:tr(strings::Exit) action:@selector(terminate:) keyEquivalent:@"q"];
     status.menu = menu;
     NSApp.mainMenu.itemArray.firstObject.submenu = [menu copy];
-    startCapture.title = title;
+    startCapture.title = tr(strings::CaptureNow);
+    startCapture.bezelColor = rgb(0x574BD7);
+    startCapture.image = [NSImage imageWithSystemSymbolName:@"viewfinder" accessibilityDescription:nil];
+    startCapture.imagePosition = NSImageLeading;
 }
 - (void)change:(NSMenuItem *)item {
     [NSUserDefaults.standardUserDefaults setInteger:item.tag forKey:item.representedObject];
