@@ -64,66 +64,35 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
 }
 @end
 
-// Drag only the toolbar background. Canvas drags always draw annotations.
-@interface EditorSurface : NSVisualEffectView
-@end
-@implementation EditorSurface
-- (void)mouseDown:(NSEvent *)event { [self.window performWindowDragWithEvent:event]; }
-@end
-
-// Keep the native segmented control's keyboard and accessibility behavior.
-@interface ToolStrip : NSSegmentedControl
-@end
-@implementation ToolStrip
-- (NSSize)intrinsicContentSize {
-    NSSize size = [super intrinsicContentSize];
-    return NSMakeSize(size.width+12,36);
+// A floating palette can be moved out of the way on full-screen selections.
+@interface Palette : NSView {
+    NSPoint offset;
 }
+@end
+@implementation Palette
 - (void)drawRect:(NSRect)dirty {
-    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
-        @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-    CGFloat total = 0, left = 0;
-    for (NSInteger i = 0; i < self.segmentCount; ++i) total += [self widthForSegment:i];
-    CGFloat factor = NSWidth(self.bounds) / MAX(1,total);
-    for (NSInteger i = 0; i < self.segmentCount; ++i) {
-        CGFloat width = [self widthForSegment:i]*factor;
-        NSRect r = NSMakeRect(left,0,width,NSHeight(self.bounds));
-        left += width;
-        BOOL selected = i == self.selectedSegment;
-        NSColor *ink = selected ? rgb(dark ? 0xDED8FF : 0x4E3CBD) : NSColor.labelColor;
-        if (selected) rounded(NSInsetRect(r,1,1),8,rgb(dark ? 0x433C67 : 0xEEEAFE));
-        NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
-                                NSForegroundColorAttributeName:ink};
-        NSString *label = [self labelForSegment:i];
-        NSSize size = [label sizeWithAttributes:attrs];
-        NSImage *icon = [self imageForSegment:i];
-        CGFloat x = floor(NSMidX(r)-(size.width+21)/2);
-
-        NSImage *mask = [NSImage imageWithSize:NSMakeSize(16,16) flipped:NO drawingHandler:^BOOL(NSRect frame) {
-            [icon drawInRect:frame];
-            [ink setFill];
-            NSRectFillUsingOperation(frame,NSCompositingOperationSourceIn);
-            return YES;
-        }];
-        [mask drawInRect:NSMakeRect(x,NSMidY(r)-8,16,16)];
-        [label drawAtPoint:NSMakePoint(x+21,floor(NSMidY(r)-size.height/2)) withAttributes:attrs];
-    }
+    [rgb(0xA5A8AE) setFill];
+    for (int x : {7,11}) for (int y : {17,22,27})
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-1,y-1,2,2)] fill];
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self.superview convertPoint:event.locationInWindow fromView:nil];
+    offset = NSMakePoint(p.x-NSMinX(self.frame),p.y-NSMinY(self.frame));
+}
+- (void)mouseDragged:(NSEvent *)event {
+    NSPoint p = [self.superview convertPoint:event.locationInWindow fromView:nil];
+    [self setFrameOrigin:NSMakePoint(MAX(0,MIN(p.x-offset.x,NSWidth(self.superview.bounds)-NSWidth(self.frame))),
+                                     MAX(0,MIN(p.y-offset.y,NSHeight(self.superview.bounds)-NSHeight(self.frame))))];
 }
 @end
 
-// Keep small selections centered without scaling the underlying pixels.
-@interface CanvasClip : NSClipView
-@end
-@implementation CanvasClip
-- (NSRect)constrainBoundsRect:(NSRect)proposed {
-    NSRect result = [super constrainBoundsRect:proposed];
-    if (!self.documentView) return result;
-    NSSize size = self.documentView.frame.size;
-    if (size.width < result.size.width) result.origin.x = floor((size.width-result.size.width)/2);
-    if (size.height < result.size.height) result.origin.y = floor((size.height-result.size.height)/2);
-    return result;
+enum Edge { Left=1, Right=2, Top=4, Bottom=8 };
+static const int handles[] = {Left|Top,Top,Right|Top,Left,Right,Left|Bottom,Bottom,Right|Bottom};
+
+static NSPoint handleCenter(NSRect r, int edge) {
+    return NSMakePoint(edge&Left ? NSMinX(r) : edge&Right ? NSMaxX(r) : NSMidX(r),
+                       edge&Top ? NSMinY(r) : edge&Bottom ? NSMaxY(r) : NSMidY(r));
 }
-@end
 
 @interface Canvas : NSView {
     std::unique_ptr<Model> model;
@@ -132,8 +101,10 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
     BOOL dragging;
     std::vector<NSRect> labels;
     NSInteger moving;
-    NSTextField *hint;
-    NSSegmentedControl *tools;
+    NSRect selection;
+    int resizing;
+    Palette *palette;
+    NSMutableArray<NSButton *> *tools;
     NSButton *finish, *undo;
 }
 - (instancetype)initWithImage:(NSImage *)source;
@@ -153,18 +124,24 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
 - (void)refresh {
-    hint.stringValue = [@"ⓘ  " stringByAppendingString:text(model->hint())];
-    hint.textColor = model->canFinish() ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
     finish.enabled = model->canFinish();
+    finish.toolTip = finish.enabled ? finish.title : text(model->hint());
     undo.enabled = model->canUndo();
-    tools.needsDisplay = YES;
-    tools.selectedSegment = int(model->tool()) +
+    NSInteger active = int(model->tool()) +
         (model->tool() == Tool::Add && model->addMode() == AddMode::Reference);
+    for (NSButton *button in tools) {
+        BOOL selected = button.tag == active;
+        button.contentTintColor = selected ? rgb(0x0066FF) : rgb(0x191D22);
+        button.layer.backgroundColor = (selected ? rgb(0xE6EDFF) : NSColor.clearColor).CGColor;
+        button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
+        button.toolTip = selected ? [NSString stringWithFormat:@"%@ · %@",button.title,text(model->hint())]
+                                  : button.title;
+    }
     self.needsDisplay = YES;
 }
 
-- (void)choose:(NSSegmentedControl *)sender {
-    NSInteger index = sender.selectedSegment;
+- (void)choose:(NSButton *)sender {
+    NSInteger index = sender.tag;
     bool ok = index < 4 ? model->selectTool(Tool(index))
                         : model->selectAddMode(index == 4 ? AddMode::Blank : AddMode::Reference);
     if (!ok) NSBeep();
@@ -190,6 +167,7 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
     field.placeholderString = tr({L"例如：字号改为 24 px", L"Example: Set the font size to 24 px"});
     field.stringValue = text(model->noteFor(i).c_str());
     alert.accessoryView = field;
+    alert.window.level = self.window.level + 1;
     alert.window.initialFirstResponder = field;
     [alert addButtonWithTitle:tr({L"确定", L"OK"})];
     [alert addButtonWithTitle:tr({L"取消", L"Cancel"})];
@@ -205,6 +183,18 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
 - (void)mouseDown:(NSEvent *)event {
     current = start = [self convertPoint:event.locationInWindow fromView:nil];
     moving = -1;
+    if (model) {
+        for (int edge : handles) {
+            NSPoint p = handleCenter(selection,edge);
+            if (hypot(start.x-p.x,start.y-p.y) <= 7) {
+                resizing = edge;
+                dragging = YES;
+                palette.hidden = YES;
+                return;
+            }
+        }
+        if (!NSPointInRect(start,selection)) return;
+    }
     for (NSInteger i = NSInteger(labels.size()) - 1; i >= 0; --i) {
         if (!NSPointInRect(start, labels[i])) continue;
         if (event.clickCount == 2) { [self edit:i]; return; }
@@ -215,14 +205,21 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
 }
 - (void)mouseDragged:(NSEvent *)event {
     current = [self convertPoint:event.locationInWindow fromView:nil];
-    if (model) [self autoscroll:event];
+    if (resizing) [self resizeTo:current];
     self.needsDisplay = YES;
 }
 - (void)mouseUp:(NSEvent *)event {
     if (!dragging) return;
     dragging = NO;
     current = [self convertPoint:event.locationInWindow fromView:nil];
-    NSRect r = NSIntersectionRect(NSIntegralRect(rect(start,current)), self.bounds);
+    if (resizing) {
+        [self resizeTo:current];
+        resizing = 0;
+        palette.hidden = NO;
+        [self placePalette];
+        return;
+    }
+    NSRect r = NSIntersectionRect(NSIntegralRect(rect(start,current)), model ? selection : self.bounds);
     self.needsDisplay = YES;
     if (moving >= 0) {
         NSPoint p = labels[moving].origin;
@@ -239,110 +236,98 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
     [self refresh];
 }
 
-// The canvas uses top-left points. Core Graphics crops in top-left pixels.
+// Store annotations in screen coordinates so resizing never invalidates undo history.
+- (void)resizeTo:(NSPoint)p {
+    CGFloat l = NSMinX(selection), r = NSMaxX(selection), t = NSMinY(selection), b = NSMaxY(selection);
+    CGFloat minX = r-3, maxX = l+3, minY = b-3, maxY = t+3;
+    for (const auto &a : model->annotations()) {
+        minX = MIN(minX,a.box.left);
+        maxX = MAX(maxX,a.box.right);
+        minY = MIN(minY,a.box.top);
+        maxY = MAX(maxY,a.box.bottom);
+    }
+    if (resizing&Left) l = MAX(0,MIN(round(p.x),minX));
+    if (resizing&Right) r = MIN(NSWidth(self.bounds),MAX(round(p.x),maxX));
+    if (resizing&Top) t = MAX(0,MIN(round(p.y),minY));
+    if (resizing&Bottom) b = MIN(NSHeight(self.bounds),MAX(round(p.y),maxY));
+    selection = NSMakeRect(l,t,r-l,b-t);
+    self.needsDisplay = YES;
+}
+
+- (void)placePalette {
+    CGFloat w = NSWidth(palette.frame), h = NSHeight(palette.frame);
+    CGFloat x = MIN(NSWidth(self.bounds)-w-8,NSMaxX(selection)-w);
+    CGFloat y = NSMaxY(selection)+12;
+    if (y+h+8 > NSHeight(self.bounds)) {
+        y = NSMinY(selection)-h-12;
+        if (y < 8) y = NSHeight(self.bounds)-h-12;
+    }
+    [palette setFrameOrigin:NSMakePoint(MAX(8,x),MAX(8,y))];
+}
+
 - (void)crop:(NSRect)r {
-    CGImageRef source = [image CGImageForProposedRect:nullptr context:nil hints:nil];
-    CGFloat scale = CGImageGetWidth(source) / image.size.width;
-    CGImageRef part = CGImageCreateWithImageInRect(source,
-        CGRectApplyAffineTransform(r, CGAffineTransformMakeScale(scale,scale)));
-    if (!part) return;
-    image = [[NSImage alloc] initWithCGImage:part size:r.size];
-    CGImageRelease(part);
-    model = std::make_unique<Model>(imglable::Size{int(r.size.width),int(r.size.height)},
-                                    ui(), language(@"annotations",ui()));
-    NSWindow *window = self.window;
-    NSRect area = window.screen.visibleFrame;
-    [window orderOut:nil];
-    window.level = NSNormalWindowLevel;
-    window.styleMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable;
-    window.title = tr(strings::ScreenshotAnnotation);
-    window.opaque = NO;
-    window.backgroundColor = NSColor.clearColor;
-    window.hasShadow = YES;
-    EditorSurface *root = [EditorSurface new];
-    root.material = NSVisualEffectMaterialHeaderView;
-    root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    root.wantsLayer = YES;
-    root.layer.cornerRadius = 14;
-    root.layer.masksToBounds = YES;
-    NSView * __attribute__((objc_precise_lifetime)) canvas = self;
-    window.contentView = root;
-    self.frame = NSMakeRect(0,0,r.size.width,r.size.height);
-    NSScrollView *scroll = [NSScrollView new];
-    scroll.contentView = [CanvasClip new];
-    scroll.autohidesScrollers = YES;
-    scroll.hasHorizontalScroller = scroll.hasVerticalScroller = YES;
-    scroll.backgroundColor = NSColor.underPageBackgroundColor;
-    scroll.documentView = canvas;
-    NSArray *titles = @[tr(strings::DesignMismatch), tr(strings::ReferenceTool),
-                        tr(strings::Delete), tr(strings::Move),
-                        tr(strings::BlankAdd), tr(strings::ReferenceAdd)];
-    tools = [ToolStrip segmentedControlWithLabels:titles
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(choose:)];
-    NSArray *icons = @[@"square.dashed", @"square.on.square", @"trash", @"arrow.up.and.down.and.arrow.left.and.right",
-                       @"plus.square", @"plus.square.on.square"];
-    for (NSInteger i = 0; i < tools.segmentCount; ++i) {
-        [tools setImage:[NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:nil] forSegment:i];
-        [tools setWidth:ceil([titles[i] sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13
-            weight:NSFontWeightMedium]}].width)+40 forSegment:i];
+    selection = r;
+    model = std::make_unique<Model>(imglable::Size{int(NSWidth(self.bounds)),int(NSHeight(self.bounds))},
+                                    ui(),language(@"annotations",ui()));
+    self.window.title = tr(strings::ScreenshotAnnotation);
+    NSArray *titles = @[tr(strings::DesignMismatch),tr(strings::ReferenceTool),tr(strings::Delete),
+        tr(strings::Move),tr(strings::BlankAdd),tr(strings::ReferenceAdd),tr(strings::Undo),
+        tr({L"取消",L"Cancel"}),tr({L"复制并完成",L"Copy & Finish"})];
+    NSArray *icons = @[@"square.dashed",@"square.on.square",@"trash",@"arrow.up.and.down.and.arrow.left.and.right",
+                       @"plus.square",@"plus.square.on.square",@"arrow.uturn.backward",@"xmark",@"checkmark"];
+    palette = [Palette new];
+    palette.wantsLayer = YES;
+    palette.toolTip = tr({L"拖动工具栏",L"Drag toolbar"});
+    palette.layer.backgroundColor = [NSColor colorWithWhite:0.98 alpha:0.97].CGColor;
+    palette.layer.cornerRadius = 9;
+    palette.layer.shadowOpacity = 0.18;
+    palette.layer.shadowRadius = 6;
+    palette.layer.shadowOffset = CGSizeMake(0,-2);
+    tools = [NSMutableArray array];
+    CGFloat x = 18;
+    for (NSInteger i = 0; i < titles.count; ++i) {
+        if (i == 6) {
+            NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(x+5,10,1,24)];
+            line.boxType = NSBoxSeparator;
+            [palette addSubview:line];
+            x += 12;
+        }
+        SEL action = i < 6 ? @selector(choose:) : i == 6 ? @selector(undoBox:) :
+                     i == 7 ? @selector(cancelEditor:) : @selector(copyImage:);
+        NSButton *button = [NSButton buttonWithTitle:titles[i] target:self action:action];
+        button.tag = i;
+        button.bordered = NO;
+        button.imagePosition = NSImageOnly;
+        button.image = [[NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:titles[i]]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
+        button.contentTintColor = rgb(0x191D22);
+        button.toolTip = titles[i];
+        [button setAccessibilityLabel:titles[i]];
+        button.frame = NSMakeRect(x,5,34,34);
+        button.wantsLayer = YES;
+        button.layer.cornerRadius = 7;
+        if (i < 6) {
+            [button setButtonType:NSButtonTypeToggle];
+            [tools addObject:button];
+        } else if (i == 6) undo = button;
+        else if (i == 8) finish = button;
+        [palette addSubview:button];
+        x += 39;
     }
-    tools.segmentStyle = NSSegmentStyleRounded;
-    tools.segmentDistribution = NSSegmentDistributionFillProportionally;
-    CGFloat minimumWidth = MAX(620, ceil(tools.intrinsicContentSize.width) + 24);
-    window.contentMinSize = NSMakeSize(minimumWidth,200);
-    [window setContentSize:NSMakeSize(MAX(minimumWidth,MIN(MAX(640,r.size.width),area.size.width-40)),
-                                      MIN(MAX(300,r.size.height+102),area.size.height-80))];
-    [window setFrameOrigin:NSMakePoint(NSMidX(area)-window.frame.size.width/2,
-                                       NSMidY(area)-window.frame.size.height/2)];
-    undo = [NSButton buttonWithTitle:tr(strings::Undo) target:self action:@selector(undoBox:)];
     undo.keyEquivalent = @"z";
-    finish = [NSButton buttonWithTitle:tr({L"复制并完成",L"Copy & Finish"}) target:self action:@selector(copyImage:)];
-    finish.bezelColor = rgb(0x574BD7);
-    finish.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil];
-    finish.imagePosition = NSImageLeading;
-    undo.image = [NSImage imageWithSystemSymbolName:@"arrow.uturn.backward" accessibilityDescription:nil];
-    undo.imagePosition = NSImageLeading;
     finish.keyEquivalent = @"\r";
-    NSButton *cancel = [NSButton buttonWithTitle:tr({L"取消",L"Cancel"}) target:self action:@selector(cancelEditor:)];
-    NSStackView *bar = [NSStackView stackViewWithViews:@[undo,cancel,finish]];
-    [bar setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    hint = [NSTextField labelWithString:@""];
-    [hint setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1
-                     forOrientation:NSLayoutConstraintOrientationHorizontal];
-    hint.font = [NSFont systemFontOfSize:12];
-    hint.textColor = NSColor.secondaryLabelColor;
-    hint.maximumNumberOfLines = 2;
-    hint.lineBreakMode = NSLineBreakByWordWrapping;
-    [hint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                  forOrientation:NSLayoutConstraintOrientationHorizontal];
-    for (NSView *v in @[tools,bar,hint,scroll]) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [root addSubview:v];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [tools.topAnchor constraintEqualToAnchor:root.topAnchor constant:12],
-        [tools.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:12],
-        [tools.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12],
-        [bar.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:10],
-        [bar.trailingAnchor constraintEqualToAnchor:tools.trailingAnchor],
-        [hint.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
-        [hint.leadingAnchor constraintEqualToAnchor:tools.leadingAnchor constant:4],
-        [hint.trailingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:-12],
-        [scroll.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:12],
-        [scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-        [scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:root.bottomAnchor]
-    ]];
+    [palette setFrameSize:NSMakeSize(x+3,44)];
+    [self addSubview:palette];
+    [self placePalette];
     [self refresh];
-    [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:self];
-    [window invalidateShadow];
 }
 
 - (void)paint {
     [image drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy
              fraction:1 respectFlipped:YES hints:nil];
     if (!model) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(selection);
     labels.clear();
     for (const auto &a : model->annotations()) {
         NSColor *color = accent(*model, labels.size());
@@ -361,7 +346,7 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
         NSDictionary *body = @{NSFontAttributeName:[NSFont systemFontOfSize:12],
                                NSForegroundColorAttributeName:rgb(0xE5EBF5)};
         CGFloat badge = MAX(18,ceil([number sizeWithAttributes:attrs].width)+8);
-        CGFloat width = MAX(1,MIN(420,image.size.width-14));
+        CGFloat width = MAX(1,MIN(420,NSWidth(selection)-14));
         NSString *note = text(a.note.c_str());
         NSInteger options = NSStringDrawingUsesLineFragmentOrigin;
         NSSize detail = [note boundingRectWithSize:NSMakeSize(width,CGFLOAT_MAX)
@@ -369,12 +354,12 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
         CGFloat header = badge + 6 + ceil([title sizeWithAttributes:attrs].width);
         NSRect label = NSMakeRect(a.box.left,0,MAX(header,ceil(detail.width))+14,
                                   28+(note.length ? ceil(detail.height)+4 : 0));
-        label.origin.y = a.box.top >= label.size.height+4 ? a.box.top-label.size.height-4 : a.box.bottom+4;
+        label.origin.y = a.box.top-NSMinY(selection) >= label.size.height+4 ? a.box.top-label.size.height-4 : a.box.bottom+4;
         if (a.labelPosition) label.origin = NSMakePoint(a.labelPosition->x,a.labelPosition->y);
         if (dragging && moving == NSInteger(labels.size()))
             label = NSOffsetRect(label,current.x-start.x,current.y-start.y);
-        label.origin.x = MAX(0,MIN(label.origin.x,image.size.width-label.size.width));
-        label.origin.y = MAX(0,MIN(label.origin.y,image.size.height-label.size.height));
+        label.origin.x = MAX(NSMinX(selection),MIN(label.origin.x,NSMaxX(selection)-label.size.width));
+        label.origin.y = MAX(NSMinY(selection),MIN(label.origin.y,NSMaxY(selection)-label.size.height));
         labels.push_back(label);
         rounded(label,5,rgb(0x191F31));
         CGFloat x = NSMinX(label)+7, y = NSMinY(label)+5;
@@ -384,46 +369,81 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
         [title drawAtPoint:NSMakePoint(x+badge+6,y) withAttributes:attrs];
         [note drawWithRect:NSMakeRect(x,y+21,width,ceil(detail.height)) options:options attributes:body];
     }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (CGFloat)pixelScale {
+    CGImageRef source = [image CGImageForProposedRect:nullptr context:nil hints:nil];
+    return CGImageGetWidth(source)/image.size.width;
 }
 
 - (void)drawRect:(NSRect)dirty {
     [self paint];
-    NSRect r = rect(start,current);
-    if (!model) {
-        NSBezierPath *shade = [NSBezierPath bezierPathWithRect:self.bounds];
-        if (dragging) [shade appendBezierPathWithRect:r];
-        shade.windingRule = NSWindingRuleEvenOdd;
-        [[NSColor colorWithWhite:0 alpha:0.38] setFill];
-        [shade fill];
-        CGFloat scale = self.window.backingScaleFactor;
-        NSString *tip = dragging ? [NSString stringWithFormat:@"%.0f × %.0f px",r.size.width*scale,r.size.height*scale]
-            : tr({L"拖动框选截图区域     ·     Esc 取消",L"Drag to select an area     ·     Esc to cancel"});
-        NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightMedium],
-                                NSForegroundColorAttributeName:NSColor.whiteColor};
-        CGFloat w = ceil([tip sizeWithAttributes:attrs].width)+32;
-        CGFloat x = dragging ? MIN(NSMinX(r),NSWidth(self.bounds)-w-8) : (NSWidth(self.bounds)-w)/2;
-        CGFloat y = dragging ? MAX(8,NSMinY(r)-42) : 52;
-        rounded(NSMakeRect(x,y,w,34),10,rgb(0x191F31));
-        [tip drawAtPoint:NSMakePoint(x+16,y+8) withAttributes:attrs];
+    NSRect r = model ? selection : NSIntersectionRect(NSIntegralRect(rect(start,current)),self.bounds);
+    NSBezierPath *shade = [NSBezierPath bezierPathWithRect:self.bounds];
+    if (model || dragging) [shade appendBezierPathWithRect:r];
+    shade.windingRule = NSWindingRuleEvenOdd;
+    [[NSColor colorWithWhite:0 alpha:0.38] setFill];
+    [shade fill];
+    BOOL selecting = model || dragging;
+    NSColor *blue = rgb(0x0066FF);
+    if (selecting) {
+        [blue setStroke];
+        NSBezierPath *outline = [NSBezierPath bezierPathWithRect:r];
+        outline.lineWidth = 1.5;
+        [outline stroke];
+        for (int edge : handles) {
+            NSPoint p = handleCenter(r,edge);
+            NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x-3.5,p.y-3.5,7,7)];
+            [blue setFill];
+            [dot fill];
+            [NSColor.whiteColor setStroke];
+            [dot stroke];
+        }
     }
-    if (dragging && moving < 0) {
-        [rgb(0x574BD7) setStroke];
-        [NSBezierPath strokeRect:r];
+    NSString *tip = selecting ? [NSString stringWithFormat:@"%.0f  ×  %.0f",NSWidth(r)*self.pixelScale,NSHeight(r)*self.pixelScale]
+        : tr({L"拖动框选截图区域     ·     Esc 取消",L"Drag to select an area     ·     Esc to cancel"});
+    NSDictionary *attrs = @{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium],
+                            NSForegroundColorAttributeName:rgb(0x191D22)};
+    CGFloat w = ceil([tip sizeWithAttributes:attrs].width)+22;
+    CGFloat x = selecting ? MIN(NSMinX(r),NSWidth(self.bounds)-w-6) : (NSWidth(self.bounds)-w)/2;
+    CGFloat y = selecting ? NSMinY(r)-32 : 52;
+    if (y < 4) y = NSMinY(r)+7;
+    NSRect badge = NSMakeRect(x,y,w,26);
+    if (!model || !NSIntersectsRect(badge,palette.frame)) {
+        rounded(badge,4,rgb(0xF6F6F6));
+        [tip drawAtPoint:NSMakePoint(x+11,y+5) withAttributes:attrs];
+    }
+    if (model && !model->canFinish() && !dragging) {
+        NSString *hint = text(model->hint());
+        CGFloat width = ceil([hint sizeWithAttributes:attrs].width)+22;
+        CGFloat left = MAX(6,MIN(NSMaxX(palette.frame)-width,NSWidth(self.bounds)-width-6));
+        CGFloat top = NSMaxY(palette.frame)+6;
+        if (top+26 > NSHeight(self.bounds)) top = NSMinY(palette.frame)-32;
+        NSRect help = NSMakeRect(left,top,width,26);
+        if (top >= 0 && !NSIntersectsRect(help,selection)) {
+            rounded(help,6,rgb(0xF6F6F6));
+            [hint drawAtPoint:NSMakePoint(left+11,top+5) withAttributes:attrs];
+        }
+    }
+    if (model && dragging && !resizing && moving < 0) {
+        [blue setStroke];
+        [NSBezierPath strokeRect:NSIntersectionRect(selection,rect(start,current))];
     }
 }
 
 - (NSBitmapImageRep *)render {
-    CGImageRef source = [image CGImageForProposedRect:nullptr context:nil hints:nil];
+    CGFloat scale = self.pixelScale;
     NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:nil pixelsWide:CGImageGetWidth(source) pixelsHigh:CGImageGetHeight(source)
+        initWithBitmapDataPlanes:nil pixelsWide:lround(NSWidth(selection)*scale) pixelsHigh:lround(NSHeight(selection)*scale)
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
         bytesPerRow:0 bitsPerPixel:0];
     if (!bitmap) return nil;
-    bitmap.size = image.size;
+    bitmap.size = selection.size;
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
     CGContextRef cg = context.CGContext;
-    CGContextTranslateCTM(cg,0,image.size.height);
+    CGContextTranslateCTM(cg,-NSMinX(selection),NSMaxY(selection));
     CGContextScaleCTM(cg,1,-1);
     NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:cg flipped:YES];
     [self paint];
