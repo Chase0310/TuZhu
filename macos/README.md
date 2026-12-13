@@ -21,7 +21,7 @@ Reopen TuZhu from the Dock to bring back the launch window or the active editor.
 
 1. Click **Capture now** in the launch window or the menu bar, or press **⌥⌘X**. If another app owns the shortcut, use the menu. Allow screen recording in System Settings → Privacy & Security and restart TuZhu if prompted.
 2. Drag across the frozen display under the pointer. Press **Esc** to cancel. Drag a blue handle to resize the selection. Hover over an icon for its name. Drag the dotted grip to reposition the toolbar. For example, select Move and mark the source first, then the destination.
-3. Right-click to end a reference group. Double-click a label to edit its note or drag it to reposition it. Use **⌘Z** to undo.
+3. Type in the field beside the box. Return saves, Esc discards the edit, and drawing the next box saves the current note. Right-click to end a reference group. Double-click a label to edit its note or drag it to reposition it. Use **⌘Z** to undo.
 4. Click **✓** (Copy & Finish) and press **⌘V** in an app that accepts PNG images. TuZhu keeps the capture in memory. The system and receiving app control clipboard history and sync.
 
 Choose interface and annotation languages separately from the menu before capturing.
@@ -35,7 +35,7 @@ This version captures one display at a time and has no login item or configurabl
 
 1. 在启动窗口或菜单栏中点「立即截图」，或按 **⌥⌘X**。快捷键被占用时请用菜单。首次使用按提示在「系统设置 → 隐私与安全性」允许屏幕录制，按系统提示重启图注。
 2. 在鼠标所在的屏幕拖出选区，按 **Esc** 可取消。拖动蓝色控制点调整选区，悬停查看工具名称，拖动左侧点阵移动工具栏。例如，选择「移动」，先框原位置，再框目标位置。
-3. 右键结束参照组，双击标签编辑说明，拖动标签调整位置，按 **⌘Z** 撤销。
+3. 在标注框旁直接输入说明，回车保存，Esc 取消本次输入。直接框下一处也会保存当前说明。右键结束参照组，双击标签编辑说明，拖动标签调整位置，按 **⌘Z** 撤销。
 4. 点 **✓**（复制并完成），在支持 PNG 图片的应用中按 **⌘V** 粘贴。图注在内存中处理截图，剪贴板历史与同步由系统和接收应用管理。
 
 截图前可在菜单中分别设置界面语言和标注语言。当前每次截取一块屏幕，暂不支持登录自启或自定义快捷键。

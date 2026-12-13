@@ -81,6 +81,7 @@ static void rounded(NSRect r, CGFloat radius, NSColor *color) {
 }
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint p = [self.superview convertPoint:event.locationInWindow fromView:nil];
+    self.superview.needsDisplay = YES;
     [self setFrameOrigin:NSMakePoint(MAX(0,MIN(p.x-offset.x,NSWidth(self.superview.bounds)-NSWidth(self.frame))),
                                      MAX(0,MIN(p.y-offset.y,NSHeight(self.superview.bounds)-NSHeight(self.frame))))];
 }
@@ -94,7 +95,7 @@ static NSPoint handleCenter(NSRect r, int edge) {
                        edge&Top ? NSMinY(r) : edge&Bottom ? NSMaxY(r) : NSMidY(r));
 }
 
-@interface Canvas : NSView {
+@interface Canvas : NSView <NSTextFieldDelegate> {
     std::unique_ptr<Model> model;
     NSImage *image;
     NSPoint start, current;
@@ -106,6 +107,11 @@ static NSPoint handleCenter(NSRect r, int edge) {
     Palette *palette;
     NSMutableArray<NSButton *> *tools;
     NSButton *finish, *undo;
+    NSView *notePanel;
+    NSTextField *noteField;
+    size_t editingIndex;
+    NSButton *hovered;
+    NSString *nextStep;
 }
 - (instancetype)initWithImage:(NSImage *)source;
 @end
@@ -124,63 +130,118 @@ static NSPoint handleCenter(NSRect r, int edge) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
 - (void)refresh {
-    finish.enabled = model->canFinish();
-    finish.toolTip = finish.enabled ? finish.title : text(model->hint());
+    finish.enabled = model->canFinish() || noteField != nil;
+    finish.keyEquivalent = noteField ? @"" : @"\r";
+    undo.keyEquivalent = noteField ? @"" : @"z";
+
     undo.enabled = model->canUndo();
     NSInteger active = int(model->tool()) +
         (model->tool() == Tool::Add && model->addMode() == AddMode::Reference);
     for (NSButton *button in tools) {
-        BOOL selected = button.tag == active;
+        BOOL selected = button.tag == active+1;
         button.contentTintColor = selected ? rgb(0x0066FF) : rgb(0x191D22);
         button.layer.backgroundColor = (selected ? rgb(0xE6EDFF) : NSColor.clearColor).CGColor;
         button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
-        button.toolTip = selected ? [NSString stringWithFormat:@"%@ · %@",button.title,text(model->hint())]
-                                  : button.title;
+        if (selected) nextStep = [NSString stringWithFormat:@"%@ · %@",button.title,text(model->hint())];
     }
     self.needsDisplay = YES;
 }
 
+- (void)mouseEntered:(NSEvent *)event {
+    hovered = (NSButton *)[palette viewWithTag:[event.trackingArea.userInfo[@"tag"] integerValue]];
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hovered.tag == [event.trackingArea.userInfo[@"tag"] integerValue]) hovered = nil;
+    self.needsDisplay = YES;
+}
+
+- (void)endNote:(BOOL)save {
+    if (!noteField) return;
+    NSString *value = [(noteField.currentEditor.string ?: noteField.stringValue) copy];
+    noteField.delegate = nil;
+    [self.window makeFirstResponder:self];
+    [notePanel removeFromSuperview];
+    noteField = nil;
+    notePanel = nil;
+    if (save) {
+        NSData *data = [value dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
+        std::wstring note(data.length / sizeof(wchar_t), 0);
+        if (data.length) [data getBytes:note.data() length:data.length];
+        model->editNote(editingIndex, std::move(note));
+    }
+    [self refresh];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    if (control != noteField || view.hasMarkedText) return NO;
+    if (command == @selector(insertNewline:) || command == @selector(cancelOperation:)) {
+        [self endNote:command == @selector(insertNewline:)];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)acceptNote:(id)sender { [self endNote:YES]; }
 - (void)choose:(NSButton *)sender {
-    NSInteger index = sender.tag;
-    bool ok = index < 4 ? model->selectTool(Tool(index))
-                        : model->selectAddMode(index == 4 ? AddMode::Blank : AddMode::Reference);
-    if (!ok) NSBeep();
+    [self endNote:YES];
+    NSInteger index = sender.tag-1;
+    if (index < 4) model->selectTool(Tool(index));
+    else model->selectAddMode(index == 4 ? AddMode::Blank : AddMode::Reference);
     [self refresh];
 }
 - (void)cancelEditor:(id)sender { [self.window close]; }
 - (void)undoBox:(id)sender {
+    [self endNote:NO];
     model->undo();
     [self refresh];
 }
 - (void)rightMouseDown:(NSEvent *)event {
     if (model) {
+        [self endNote:YES];
         model->endGroup();
         [self refresh];
     }
 }
 - (void)edit:(size_t)i {
-    NSAlert *alert = [NSAlert new];
+    [self endNote:YES];
+    editingIndex = i;
     const auto &item = model->annotations()[i];
-    alert.messageText = [NSString stringWithFormat:@"%d  %@   ·   %@",item.number,
-        text(roleLabel(item.role,model->uiLanguage())),tr({L"编辑说明", L"Edit note"})];
-    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0,0,360,26)];
-    field.placeholderString = tr({L"例如：字号改为 24 px", L"Example: Set the font size to 24 px"});
-    field.stringValue = text(model->noteFor(i).c_str());
-    alert.accessoryView = field;
-    alert.window.level = self.window.level + 1;
-    alert.window.initialFirstResponder = field;
-    [alert addButtonWithTitle:tr({L"确定", L"OK"})];
-    [alert addButtonWithTitle:tr({L"取消", L"Cancel"})];
-    if ([alert runModal] == NSAlertFirstButtonReturn) {
-        NSData *data = [field.stringValue dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
-        std::wstring note(data.length / sizeof(wchar_t), 0);
-        [data getBytes:note.data() length:data.length];
-        model->editNote(i, note);
-    }
+    CGFloat width = MIN(330, NSWidth(self.bounds)-16);
+    CGFloat x = MAX(8,MIN(item.box.left, NSWidth(self.bounds)-width-8));
+    CGFloat y = item.box.bottom+8;
+    if (y+44 > NSHeight(self.bounds) || NSIntersectsRect(NSMakeRect(x,y,width,44),palette.frame))
+        y = MAX(8,item.box.top-82);
+    notePanel = [[NSView alloc] initWithFrame:NSMakeRect(x,y,width,44)];
+    notePanel.wantsLayer = YES;
+    notePanel.layer.backgroundColor = rgb(0xF9FAFC).CGColor;
+    notePanel.layer.cornerRadius = 9;
+    notePanel.layer.shadowOpacity = 0.2;
+    notePanel.layer.shadowRadius = 5;
+    noteField = [[NSTextField alloc] initWithFrame:NSMakeRect(8,9,width-48,26)];
+    noteField.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    noteField.bezelStyle = NSTextFieldRoundedBezel;
+    noteField.usesSingleLineMode = YES;
+    noteField.placeholderString = tr({L"输入说明 · 回车保存，Esc 取消",L"Note · Return to save, Esc to cancel"});
+    [noteField setAccessibilityLabel:tr({L"编辑说明",L"Edit note"})];
+    noteField.stringValue = text(model->noteFor(i).c_str());
+    noteField.delegate = self;
+    [notePanel addSubview:noteField];
+    NSButton *save = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill"
+        accessibilityDescription:tr({L"保存说明",L"Save note"})] target:self action:@selector(acceptNote:)];
+    save.frame = NSMakeRect(width-36,7,30,30);
+    save.bordered = NO;
+    save.contentTintColor = rgb(0x0066FF);
+    [notePanel addSubview:save];
+    [self addSubview:notePanel];
     [self refresh];
+    [self.window makeKeyWindow];
+    [self.window makeFirstResponder:noteField];
+    [noteField selectText:nil];
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    [self endNote:YES];
     current = start = [self convertPoint:event.locationInWindow fromView:nil];
     moving = -1;
     if (model) {
@@ -231,7 +292,7 @@ static NSPoint handleCenter(NSRect r, int edge) {
     else {
         auto result = model->addBox({int(NSMinX(r)),int(NSMinY(r)),int(NSMaxX(r)),int(NSMaxY(r))});
         if (result.editIndex) [self edit:*result.editIndex];
-        if (!result.accepted) NSBeep();
+        if (!result.accepted && !model->annotations().empty()) [self edit:model->annotations().size()-1];
     }
     [self refresh];
 }
@@ -295,13 +356,13 @@ static NSPoint handleCenter(NSRect r, int edge) {
         SEL action = i < 6 ? @selector(choose:) : i == 6 ? @selector(undoBox:) :
                      i == 7 ? @selector(cancelEditor:) : @selector(copyImage:);
         NSButton *button = [NSButton buttonWithTitle:titles[i] target:self action:action];
-        button.tag = i;
+        button.tag = i + 1;
         button.bordered = NO;
         button.imagePosition = NSImageOnly;
         button.image = [[NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:titles[i]]
             imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
         button.contentTintColor = rgb(0x191D22);
-        button.toolTip = titles[i];
+
         [button setAccessibilityLabel:titles[i]];
         button.frame = NSMakeRect(x,5,34,34);
         button.wantsLayer = YES;
@@ -312,6 +373,9 @@ static NSPoint handleCenter(NSRect r, int edge) {
         } else if (i == 6) undo = button;
         else if (i == 8) finish = button;
         [palette addSubview:button];
+        [button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+            owner:self userInfo:@{@"tag":@(button.tag)}]];
         x += 39;
     }
     undo.keyEquivalent = @"z";
@@ -414,14 +478,19 @@ static NSPoint handleCenter(NSRect r, int edge) {
         rounded(badge,4,rgb(0xF6F6F6));
         [tip drawAtPoint:NSMakePoint(x+11,y+5) withAttributes:attrs];
     }
-    if (model && !model->canFinish() && !dragging) {
-        NSString *hint = text(model->hint());
+    if (model && !noteField && !dragging) {
+        NSString *hint = hovered ? hovered.title : nextStep;
         CGFloat width = ceil([hint sizeWithAttributes:attrs].width)+22;
         CGFloat left = MAX(6,MIN(NSMaxX(palette.frame)-width,NSWidth(self.bounds)-width-6));
+        if (hovered) {
+            NSRect button = [self convertRect:hovered.bounds fromView:hovered];
+            left = MAX(6,MIN(NSMidX(button)-width/2,NSWidth(self.bounds)-width-6));
+        }
         CGFloat top = NSMaxY(palette.frame)+6;
-        if (top+26 > NSHeight(self.bounds)) top = NSMinY(palette.frame)-32;
+        if (top+26 > NSHeight(self.bounds) || NSMaxY(palette.frame) < NSMinY(selection)) top = NSMinY(palette.frame)-32;
+        if (top < 0) top = NSMaxY(palette.frame)+6;
         NSRect help = NSMakeRect(left,top,width,26);
-        if (top >= 0 && !NSIntersectsRect(help,selection)) {
+        if (top >= 0) {
             rounded(help,6,rgb(0xF6F6F6));
             [hint drawAtPoint:NSMakePoint(left+11,top+5) withAttributes:attrs];
         }
@@ -457,6 +526,7 @@ static NSPoint handleCenter(NSRect r, int edge) {
     return [board setData:png forType:NSPasteboardTypePNG];
 }
 - (void)copyImage:(id)sender {
+    [self endNote:YES];
     if (dragging || !model->canFinish()) return;
     if ([self writeToBoard:NSPasteboard.generalPasteboard]) [self.window close];
     else NSBeep();

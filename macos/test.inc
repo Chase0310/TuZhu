@@ -23,9 +23,25 @@
     resizing = 0;
     [self placePalette];
     assert(NSEqualRects(area,selection));
+    auto first = model->addBox({120,130,250,180});
+    assert(first.editIndex);
+    [self edit:*first.editIndex];
+    assert(noteField.currentEditor && self.window.firstResponder == noteField.currentEditor);
+    assert(NSContainsRect(self.bounds,notePanel.frame));
+    [noteField.currentEditor setString:@"第一处"];
+    assert([self control:noteField textView:(NSTextView *)noteField.currentEditor doCommandBySelector:@selector(insertNewline:)]);
+    assert(model->noteFor(0) == L"第一处" && !noteField);
+    auto second = model->addBox({340,130,475,180});
+    assert(second.editIndex);
+    [self edit:*second.editIndex];
+    assert(noteField.currentEditor && self.window.firstResponder == noteField.currentEditor);
+    [noteField.currentEditor setString:@"discard"];
+    assert([self control:noteField textView:(NSTextView *)noteField.currentEditor doCommandBySelector:@selector(cancelOperation:)]);
+    assert(model->noteFor(1).empty() && !notePanel);
+    while (model->canUndo()) model->undo();
     for (NSInteger index : {1, 2, 4, 5, 0, 3}) {
         NSButton *button = tools[index];
-        assert(button.image && button.toolTip.length);
+        assert(button.image && button.title.length && button.trackingAreas.count);
         [button sendAction:button.action to:button.target];
         assert(button.state == NSControlStateValueOn);
         if (index >= 4) assert(model->addMode() == (index == 4 ? AddMode::Blank : AddMode::Reference));
